@@ -3,6 +3,7 @@
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import pathlib
 from typing import Literal
@@ -20,6 +21,26 @@ from zarr.core.buffer import default_buffer_prototype
 __all__ = ["Viewer"]
 
 logger = logging.getLogger(__name__)
+REQUEST_TIMEOUT_ERROR = "request_timeout must be a positive finite number or None"
+
+
+class RequestTimeout(traitlets.TraitType):
+    """Trait for a positive finite store-request timeout or no timeout."""
+
+    default_value = 3.0
+    info_text = "a positive finite number or None"
+
+    def validate(self, _obj: object, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise traitlets.TraitError(REQUEST_TIMEOUT_ERROR)
+        if not isinstance(value, (int, float)):
+            raise traitlets.TraitError(REQUEST_TIMEOUT_ERROR)
+        timeout = float(value)
+        if timeout <= 0 or not math.isfinite(timeout):
+            raise traitlets.TraitError(REQUEST_TIMEOUT_ERROR)
+        return timeout
 
 
 def _widget_esm() -> pathlib.Path | str:
@@ -124,6 +145,7 @@ class Viewer(anywidget.AnyWidget):
     view_state = traitlets.Dict().tag(sync=True)
     height = traitlets.Unicode("500px").tag(sync=True)
     debug = traitlets.Bool(default_value=False).tag(sync=True)
+    request_timeout = RequestTimeout(default_value=3.0).tag(sync=True)
 
     def __init__(self, **kwargs: object) -> None:
         super().__init__(**kwargs)

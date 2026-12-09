@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import traitlets
 import zarr
 import zarr.storage
 from inline_snapshot import snapshot
@@ -77,6 +78,30 @@ def test_viewer_defaults():
 height: 500px
 stores: 0\
 """)
+    assert v.request_timeout == 3.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, 0, -1, float("nan"), float("inf"), float("-inf")],
+)
+def test_request_timeout_rejects_invalid_values(value: float):
+    with pytest.raises(traitlets.TraitError):
+        vizarr.Viewer(request_timeout=value)
+
+    viewer = vizarr.Viewer()
+    with pytest.raises(traitlets.TraitError):
+        viewer.request_timeout = value
+
+
+def test_request_timeout_accepts_none_and_synchronizes():
+    viewer = vizarr.Viewer(request_timeout=None)
+    assert viewer.request_timeout is None
+    assert viewer.get_state()["request_timeout"] is None
+
+    viewer.request_timeout = 12.5
+    assert viewer.request_timeout == 12.5
+    assert viewer.get_state()["request_timeout"] == 12.5
 
 
 def test_add_image_string_source():

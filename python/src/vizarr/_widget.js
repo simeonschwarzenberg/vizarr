@@ -22,34 +22,29 @@ import debounce from "https://esm.sh/just-debounce-it@3";
 /**
  * @param {import("npm:@anywidget/types").AnyModel} model
  * @param {StoreOperation} payload
- * @param {{ timeout?: number }} [options]
+ * @param {Map<string, { reject: (reason: Error) => void }>} pending
  * @returns {Promise<{ data: StoreResult, buffers: DataView[] }>}
  */
-function send(model, payload, { timeout = 3000 } = {}) {
+function send(model, payload, pending) {
 	let uuid = globalThis.crypto.randomUUID();
 	let started = performance.now();
 	if (model.get("debug")) {
 		console.debug("[vizarr] JS sending store request", { uuid, ...payload });
 	}
 	return new Promise((resolve, reject) => {
-		let timer = setTimeout(() => {
-			if (model.get("debug")) {
-				console.debug("[vizarr] JS store request timed out", {
-					uuid,
-					...payload,
-					timeoutMs: timeout,
-				});
-			}
-			reject(new Error(`Promise timed out after ${timeout} ms`));
-			model.off("msg:custom", handler);
-		}, timeout);
+		const configured = model.get("request_timeout");
+		const timeoutSeconds = configured === undefined ? 3 : configured;
+		const timeout = timeoutSeconds === null ? null : timeoutSeconds * 1000;
+		let timer = undefined;
+		let settled = false;
 		/**
 		 * @param {Message<StoreResult>} msg
 		 * @param {DataView[]} buffers
 		 */
 		function handler(msg, buffers) {
 			if (!(msg.uuid === uuid)) return;
-			clearTimeout(timer);
+			if (settled) return;
+			settle(() => resolve({ data: msg.payload, buffers }));
 			if (model.get("debug")) {
 				console.debug("[vizarr] JS received store reply", {
 					uuid,
@@ -60,19 +55,68 @@ function send(model, payload, { timeout = 3000 } = {}) {
 					elapsedMs: performance.now() - started,
 				});
 			}
-			resolve({ data: msg.payload, buffers });
-			model.off("msg:custom", handler);
 		}
+		/**
+		 * @param {() => void} action
+		 */
+		function settle(action) {
+			if (settled) return;
+			settled = true;
+			if (timer !== undefined) clearTimeout(timer);
+			model.off("msg:custom", handler);
+			pending.delete(uuid);
+			action();
+		}
+		const entry = {
+			reject(reason) {
+				settle(() => reject(reason));
+			},
+		};
+		pending.set(uuid, entry);
 		model.on("msg:custom", handler);
-		model.send({ payload, uuid });
+		if (timeout !== null) {
+			timer = setTimeout(() => {
+				if (settled) return;
+				const [, key] = payload.target;
+				const deadline = `${payload.method} "${key}" after ${timeout} ms`;
+				if (model.get("debug")) {
+					console.debug("[vizarr] JS store request timed out", {
+						uuid,
+						...payload,
+						timeoutMs: timeout,
+					});
+				}
+				settle(() => reject(new Error(`Store request timed out: ${deadline}`)));
+			}, timeout);
+		}
+		try {
+			model.send({ payload, uuid });
+		} catch (error) {
+			const [, key] = payload.target;
+			const reason =
+				error instanceof Error
+					? error
+					: new Error("Widget message send failed");
+			if (model.get("debug")) {
+				console.debug("[vizarr] JS store request send failed", {
+					uuid,
+					...payload,
+					error: reason.message,
+				});
+			}
+			entry.reject(new Error(
+				`Store request send failed: ${payload.method} "${key}": ${reason.message}`,
+			));
+		}
 	});
 }
 
 /**
  * @param {import("npm:@anywidget/types").AnyModel} model
  * @param {string | { id: number }} source
+ * @param {Map<string, { reject: (reason: Error) => void }>} pending
  */
-function get_source(model, source) {
+function get_source(model, source, pending) {
 	if (typeof source === "string") {
 		return source;
 	}
@@ -85,7 +129,7 @@ function get_source(model, source) {
 			const { data } = await send(model, {
 				method: "has",
 				target: [source.id, key],
-			});
+			}, pending);
 			return data.success;
 		},
 		/**
@@ -96,7 +140,7 @@ function get_source(model, source) {
 			const { data, buffers } = await send(model, {
 				method: "get",
 				target: [source.id, key],
-			});
+			}, pending);
 			if (!data.success) {
 				return undefined;
 			}
@@ -109,6 +153,7 @@ function get_source(model, source) {
  * @typedef Model
  * @property {string} height
  * @property {boolean} debug
+ * @property {number | null=} request_timeout
  * @property {ViewState=} view_state
  * @property {{ source: string | { id: number }}[]} _configs
  */
@@ -123,39 +168,56 @@ export default {
 	/** @type {import("npm:@anywidget/types").Render<Model>} */
 	async render({ model, el }) {
 		let div = document.createElement("div");
+		/** @type {Map<string, { reject: (reason: Error) => void }>} */
+		const pending = new Map();
+		let disposed = false;
+		const onChangeHeight = () => {
+			div.style.height = model.get("height");
+		};
+		const onChangeViewState = () => {
+			viewer.setViewState(model.get("view_state"));
+		};
 		{
 			div.style.height = model.get("height");
 			div.style.backgroundColor = "black";
-			model.on("change:height", () => {
-				div.style.height = model.get("height");
-			});
+			model.on("change:height", onChangeHeight);
 		}
 		let viewer = await vizarr.createViewer(div);
+		const debouncedViewState = debounce((/** @type {ViewState} */ update) => {
+			model.set("view_state", update);
+			model.save_changes();
+		}, 200);
 		{
-			model.on("change:view_state", () => {
-				viewer.setViewState(model.get("view_state"));
-			});
-			viewer.on(
-				"viewStateChange",
-				debounce((/** @type {ViewState} */ update) => {
-					model.set("view_state", update);
-					model.save_changes();
-				}, 200),
-			);
+			model.on("change:view_state", onChangeViewState);
+			viewer.on("viewStateChange", debouncedViewState);
 		}
+		const onChangeConfigs = () => {
+			const last = model.get("_configs").at(-1);
+			if (!last) return;
+			const source = get_source(model, last.source, pending);
+			viewer.addImage({ ...last, source });
+		};
 		{
 			// sources are append-only now
 			for (const config of model.get("_configs")) {
-				const source = get_source(model, config.source);
+				const source = get_source(model, config.source, pending);
 				viewer.addImage({ ...config, source });
 			}
-			model.on("change:_configs", () => {
-				const last = model.get("_configs").at(-1);
-				if (!last) return;
-				const source = get_source(model, last.source);
-				viewer.addImage({ ...last, source });
-			});
+			model.on("change:_configs", onChangeConfigs);
 		}
 		el.appendChild(div);
+		return () => {
+			if (disposed) return;
+			disposed = true;
+			model.off("change:height", onChangeHeight);
+			model.off("change:view_state", onChangeViewState);
+			model.off("change:_configs", onChangeConfigs);
+			debouncedViewState.cancel?.();
+			for (const entry of [...pending.values()]) {
+				entry.reject(new Error("Store request aborted: widget view was disposed"));
+			}
+			pending.clear();
+			viewer.destroy();
+		};
 	},
 };
