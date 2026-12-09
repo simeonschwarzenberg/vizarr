@@ -21,6 +21,7 @@ __pycache__/
 
 # Python notebooks storage
 /python/notebooks/*.zarr/
+/python/.widget-dev/
 
 # pnpm store / lockfiles
 .pnpm-store/

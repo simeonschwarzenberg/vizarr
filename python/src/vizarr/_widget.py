@@ -1,9 +1,12 @@
 """Vizarr: an anywidget for viewing Zarr-based images."""
 
 import asyncio
+import ipaddress
 import logging
+import os
 import pathlib
 from typing import Literal
+from urllib.parse import urlsplit
 
 import anywidget
 import msgspec
@@ -17,6 +20,41 @@ from zarr.core.buffer import default_buffer_prototype
 __all__ = ["Viewer"]
 
 logger = logging.getLogger(__name__)
+
+
+def _widget_esm() -> pathlib.Path | str:
+    """Return the packaged widget module or a validated local development URL."""
+    dev_url = os.environ.get("VIZARR_WIDGET_DEV_URL")
+    if dev_url is None:
+        return pathlib.Path(__file__).parent / "_widget.js"
+
+    msg = (
+        "VIZARR_WIDGET_DEV_URL must be an absolute HTTP(S) URL on localhost "
+        "or a loopback IP address, without credentials or a fragment"
+    )
+    try:
+        parsed_url = urlsplit(dev_url)
+        _ = parsed_url.port
+        hostname = parsed_url.hostname
+        is_loopback = hostname == "localhost"
+        if hostname is not None and not is_loopback:
+            is_loopback = ipaddress.ip_address(hostname).is_loopback
+    except ValueError as exc:
+        raise ValueError(msg) from exc
+
+    if (
+        parsed_url.scheme not in {"http", "https"}
+        or hostname is None
+        or not is_loopback
+        or not parsed_url.path
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or parsed_url.fragment
+    ):
+        raise ValueError(msg)
+
+    return dev_url
+
 
 # ---------------------------------------------------------------------------
 # Messages
@@ -81,7 +119,7 @@ def _resolve_store(
 class Viewer(anywidget.AnyWidget):
     """An anywidget for viewing Zarr-based images."""
 
-    _esm = pathlib.Path(__file__).parent / "_widget.js"
+    _esm = _widget_esm()
     _configs = traitlets.List().tag(sync=True)
     view_state = traitlets.Dict().tag(sync=True)
     height = traitlets.Unicode("500px").tag(sync=True)

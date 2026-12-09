@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter app dev",
+    "widget:dev": "node python/widget-dev.mjs",
     "lint": "biome ci",
     "fix": "biome check --write",
     "check": "pnpm build:viewer && pnpm build:anndata-zarr && pnpm build:roi-selector && pnpm -r run check",

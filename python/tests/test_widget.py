@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import logging
 from unittest.mock import Mock
 
@@ -9,6 +10,7 @@ import zarr.storage
 from inline_snapshot import snapshot
 
 import vizarr
+import vizarr._widget as widget_module
 
 
 def viewer_state(viewer: vizarr.Viewer) -> str:
@@ -25,6 +27,48 @@ def viewer_state(viewer: vizarr.Viewer) -> str:
 
 def test_includes_version():
     assert isinstance(vizarr.__version__, str)
+
+
+def test_widget_uses_packaged_esm_without_dev_url(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("VIZARR_WIDGET_DEV_URL", raising=False)
+    module = importlib.reload(widget_module)
+    expected_path = module.pathlib.Path(module.__file__).parent / "_widget.js"
+    assert module._widget_esm() == expected_path
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:10002/widget.js",
+        "http://localhost/widget.js",
+        "http://127.0.0.1:10002/widget.js?revision=2",
+        "http://[::1]:10002/widget.js",
+    ],
+)
+def test_widget_uses_validated_dev_url(monkeypatch: pytest.MonkeyPatch, url: str):
+    monkeypatch.setenv("VIZARR_WIDGET_DEV_URL", url)
+    module = importlib.reload(widget_module)
+    assert module.Viewer._esm == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "/widget.js",
+        "http://example.com:10002/widget.js",
+        "http://localhost:99999/widget.js",
+        "http://user@localhost:10002/widget.js",
+        "http://localhost:10002/widget.js#fragment",
+    ],
+)
+def test_widget_rejects_invalid_dev_url(monkeypatch: pytest.MonkeyPatch, url: str):
+    monkeypatch.setenv("VIZARR_WIDGET_DEV_URL", url)
+    with pytest.raises(ValueError, match="VIZARR_WIDGET_DEV_URL"):
+        importlib.reload(widget_module)
+
+    monkeypatch.delenv("VIZARR_WIDGET_DEV_URL", raising=False)
+    importlib.reload(widget_module)
 
 
 def test_viewer_defaults():
