@@ -1,6 +1,7 @@
 """Vizarr: an anywidget for viewing Zarr-based images."""
 
 import asyncio
+import logging
 import pathlib
 from typing import Literal
 
@@ -14,6 +15,8 @@ from zarr.abc.store import Store
 from zarr.core.buffer import default_buffer_prototype
 
 __all__ = ["Viewer"]
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Messages
@@ -82,6 +85,7 @@ class Viewer(anywidget.AnyWidget):
     _configs = traitlets.List().tag(sync=True)
     view_state = traitlets.Dict().tag(sync=True)
     height = traitlets.Unicode("500px").tag(sync=True)
+    debug = traitlets.Bool(default_value=False).tag(sync=True)
 
     def __init__(self, **kwargs: object) -> None:
         super().__init__(**kwargs)
@@ -102,6 +106,13 @@ class Viewer(anywidget.AnyWidget):
     async def _handle_store_request(self, msg: object) -> None:
         message = msgspec.convert(msg, type=Message[StoreOperation])
         store_id, path = message.payload.target
+        logger.debug(
+            "Received JS request uuid=%s method=%s store=%s path=%r",
+            message.uuid,
+            message.payload.method,
+            store_id,
+            path,
+        )
         store, key_prefix = self._store_paths[store_id]
         key = key_prefix + path.lstrip("/")
 
@@ -109,16 +120,31 @@ class Viewer(anywidget.AnyWidget):
             success = await store.exists(key)
             reply = Message(message.uuid, StoreResult(success))
             self.send(msgspec.to_builtins(reply))
+            logger.debug(
+                "Sent Python reply uuid=%s success=%s buffers=0 bytes=0",
+                message.uuid,
+                success,
+            )
             return
 
         if message.payload.method == "get":
             buf = await store.get(key, prototype=default_buffer_prototype())
             if buf is not None:
                 reply = Message(message.uuid, StoreResult(success=True))
-                self.send(msgspec.to_builtins(reply), [buf.to_bytes()])
+                data = buf.to_bytes()
+                self.send(msgspec.to_builtins(reply), [data])
+                logger.debug(
+                    "Sent Python reply uuid=%s success=True buffers=1 bytes=%d",
+                    message.uuid,
+                    len(data),
+                )
             else:
                 reply = Message(message.uuid, StoreResult(success=False))
                 self.send(msgspec.to_builtins(reply))
+                logger.debug(
+                    "Sent Python reply uuid=%s success=False buffers=0 bytes=0",
+                    message.uuid,
+                )
             return
 
     def add_image(

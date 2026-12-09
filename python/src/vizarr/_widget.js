@@ -20,26 +20,46 @@ import debounce from "https://esm.sh/just-debounce-it@3";
  */
 
 /**
- * @template T
  * @param {import("npm:@anywidget/types").AnyModel} model
  * @param {StoreOperation} payload
  * @param {{ timeout?: number }} [options]
- * @returns {Promise<{ data: T, buffers: DataView[] }>}
+ * @returns {Promise<{ data: StoreResult, buffers: DataView[] }>}
  */
 function send(model, payload, { timeout = 3000 } = {}) {
 	let uuid = globalThis.crypto.randomUUID();
+	let started = performance.now();
+	if (model.get("debug")) {
+		console.debug("[vizarr] JS sending store request", { uuid, ...payload });
+	}
 	return new Promise((resolve, reject) => {
 		let timer = setTimeout(() => {
+			if (model.get("debug")) {
+				console.debug("[vizarr] JS store request timed out", {
+					uuid,
+					...payload,
+					timeoutMs: timeout,
+				});
+			}
 			reject(new Error(`Promise timed out after ${timeout} ms`));
 			model.off("msg:custom", handler);
 		}, timeout);
 		/**
-		 * @param {Message<T>} msg
+		 * @param {Message<StoreResult>} msg
 		 * @param {DataView[]} buffers
 		 */
 		function handler(msg, buffers) {
 			if (!(msg.uuid === uuid)) return;
 			clearTimeout(timer);
+			if (model.get("debug")) {
+				console.debug("[vizarr] JS received store reply", {
+					uuid,
+					...payload,
+					success: msg.payload.success,
+					bufferCount: buffers.length,
+					bufferBytes: buffers.map((buffer) => buffer.byteLength),
+					elapsedMs: performance.now() - started,
+				});
+			}
 			resolve({ data: msg.payload, buffers });
 			model.off("msg:custom", handler);
 		}
@@ -88,6 +108,7 @@ function get_source(model, source) {
 /**
  * @typedef Model
  * @property {string} height
+ * @property {boolean} debug
  * @property {ViewState=} view_state
  * @property {{ source: string | { id: number }}[]} _configs
  */
