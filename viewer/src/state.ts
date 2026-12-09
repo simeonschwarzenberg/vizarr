@@ -15,6 +15,7 @@ import type { Matrix4 } from "math.gl";
 import type * as zarr from "zarrita";
 import type { ZarrPixelSource } from "./ZarrPixelSource";
 import { applyLabelColors, initLayerStateFromSource } from "./io";
+import { log } from "./logger";
 
 import { GridLayer, type GridLayerProps, type GridLoader } from "./layers/grid-layer";
 import { LabelLayer, type LabelLayerProps, type OmeColor } from "./layers/label-layer";
@@ -190,6 +191,59 @@ export const panelInsetAtom = atom(0);
 
 export const sourceErrorAtom = atom<string | null>(null);
 export const sourceWarningAtom = atom<string[]>([]);
+
+export type SourceFailureOperation =
+  | { kind: "add" | "batch" }
+  | { kind: "acquisition"; targetSourceId: string; acquisitionId: number }
+  | {
+      kind: "navigation";
+      targetSourceId: string;
+      history: NavigationStep[];
+      acquisition?: string;
+      name?: string;
+    };
+
+export interface SourceFailure {
+  id: string;
+  name: string;
+  message: string;
+  config: ImageLayerConfig;
+  operation: SourceFailureOperation;
+}
+
+export const sourceFailuresAtom = atom<SourceFailure[]>([]);
+
+let sourceFailureSequence = 0;
+
+export const recordSourceFailureAtom = atom(
+  null,
+  (
+    _get,
+    set,
+    failure: { config: ImageLayerConfig; operation: SourceFailureOperation },
+  ) => {
+    const operationName = failure.operation.kind === "navigation" ? failure.operation.name : undefined;
+    const name =
+      operationName ??
+      failure.config.name ??
+      failure.config.label ??
+      (typeof failure.config.source === "string" ? nameFromSource(failure.config.source) : "Image");
+    set(sourceFailuresAtom, (current) => [
+      ...current,
+      {
+        id: `source-failure-${++sourceFailureSequence}`,
+        name,
+        message: "Failed to load source.",
+        config: failure.config,
+        operation: failure.operation,
+      },
+    ]);
+  },
+);
+
+export const clearBatchSourceFailuresAtom = atom(null, (get, set, _trigger: null) => {
+  set(sourceFailuresAtom, get(sourceFailuresAtom).filter((failure) => failure.operation.kind !== "batch"));
+});
 
 /**
  * How many source loads are in flight.
@@ -377,10 +431,11 @@ export const addImageAtom = atom(null, async (get, set, config: ImageLayerConfig
     set(sourceInfoAtom, [...prevSourceInfo, { id, ...sourceData[0] }]);
   } catch (err) {
     rethrowUnless(err, Error);
+    log.error("Source failed to load", err);
     if (err instanceof RedirectError) {
       set(redirectObjAtom, { message: err.message, url: err.url });
     } else {
-      set(sourceErrorAtom, err.message);
+      set(recordSourceFailureAtom, { config, operation: { kind: "add" } });
     }
   } finally {
     set(endLoadAtom);
@@ -440,7 +495,15 @@ export const setAcquisitionAtom = atom(null, async (get, set, params: { id: stri
     );
   } catch (err) {
     rethrowUnless(err, Error);
-    set(sourceErrorAtom, err.message);
+    log.error("Source acquisition failed to load", err);
+    if (err instanceof RedirectError) {
+      set(redirectObjAtom, { message: err.message, url: err.url });
+    } else {
+      set(recordSourceFailureAtom, {
+        config: nextConfig,
+        operation: { kind: "acquisition", targetSourceId: params.id, acquisitionId: params.acquisitionId },
+      });
+    }
   } finally {
     set(endLoadAtom);
   }
@@ -459,7 +522,13 @@ export const setAcquisitionAtom = atom(null, async (get, set, params: { id: stri
 async function replaceSource(
   get: Getter,
   set: Setter,
-  params: { id: string; source: string; history: NavigationStep[]; acquisition?: string; name?: string },
+  params: {
+    id: string;
+    source: string;
+    history: NavigationStep[];
+    acquisition?: string;
+    name?: string;
+  },
 ): Promise<void> {
   const current = get(sourceInfoAtom);
   const entry = current.find((source) => source.id === params.id);
@@ -499,7 +568,21 @@ async function replaceSource(
     );
   } catch (err) {
     rethrowUnless(err, Error);
-    set(sourceErrorAtom, err.message);
+    log.error("Source navigation failed to load", err);
+    if (err instanceof RedirectError) {
+      set(redirectObjAtom, { message: err.message, url: err.url });
+    } else {
+      set(recordSourceFailureAtom, {
+        config: nextConfig,
+        operation: {
+          kind: "navigation",
+          targetSourceId: params.id,
+          history: params.history,
+          acquisition: params.acquisition,
+          name: params.name,
+        },
+      });
+    }
   } finally {
     set(endLoadAtom);
   }

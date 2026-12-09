@@ -7,6 +7,7 @@ import * as React from "react";
 import ReactDOM from "react-dom/client";
 
 import Menu from "./components/Menu";
+import { InfoSnackbar, SnackbarHost } from "./components/Snackbar";
 import Viewer from "./components/Viewer";
 import "./codecs/register";
 import { ViewStateContext } from "./hooks";
@@ -16,6 +17,8 @@ import {
   addImageAtom,
   redirectObjAtom,
   sourceErrorAtom,
+  sourceFailuresAtom,
+  sourceInfoAtom,
   viewStateAtom,
 } from "./state";
 import theme from "./theme";
@@ -56,6 +59,8 @@ export function createViewer(element: HTMLElement, options: { menuOpen?: boolean
   function App() {
     const sourceError = useAtomValue(sourceErrorAtom);
     const redirectObj = useAtomValue(redirectObjAtom);
+    const sourceFailures = useAtomValue(sourceFailuresAtom);
+    const sourceInfo = useAtomValue(sourceInfoAtom);
     const addImage = useSetAtom(addImageAtom);
     const setViewState = useSetAtom(viewStateAtomWithEffect);
     React.useImperativeHandle(
@@ -100,6 +105,21 @@ export function createViewer(element: HTMLElement, options: { menuOpen?: boolean
             <p>{`Error: server replied with "${sourceError}" when loading the resource`}</p>
           </Box>
         )}
+        {sourceError === null && redirectObj === null && sourceInfo.length === 0 && sourceFailures.length > 0 && (
+          <Box
+            sx={{
+              position: "fixed",
+              inset: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              pointerEvents: "none",
+              color: "text.secondary",
+            }}
+          >
+            <Typography>No images loaded. See the notifications for source errors.</Typography>
+          </Box>
+        )}
         {redirectObj !== null && (
           <Box
             sx={{
@@ -122,6 +142,10 @@ export function createViewer(element: HTMLElement, options: { menuOpen?: boolean
             </Typography>
           </Box>
         )}
+        <SnackbarHost />
+        {sourceFailures.map((failure) => (
+          <InfoSnackbar key={failure.id} message={`${failure.name}: ${failure.message}`} />
+        ))}
       </>
     );
   }

@@ -31,3 +31,10 @@ return(
 
 
 ```
+
+## Source loading errors
+
+An individual source failure is reported as a notification instead of replacing the
+viewer. Other loaded sources and viewer controls remain available. Failed-source
+notifications are not persistent recovery controls; Retry and Remove are not available
+yet.

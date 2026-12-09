@@ -6,7 +6,7 @@ import type { Theme } from "@mui/material/styles";
 import type { Layer } from "deck.gl";
 import { type PrimitiveAtom, Provider, atom, useAtomValue, useSetAtom } from "jotai";
 import React from "react";
-import { getSourceDataError, getSourceDataWarnings, sourceDataValid, writeUserErrorMessage } from "../error";
+import { getSourceDataWarnings, sourceDataValid, writeUserErrorMessage } from "../error";
 import { ViewStateContext, useViewState } from "../hooks";
 import { loadSources } from "../io";
 import type { OmeColor } from "../layers/label-layer";
@@ -18,6 +18,7 @@ import {
   type ViewportSize,
   addSourceWarningAtom,
   beginLoadAtom,
+  clearBatchSourceFailuresAtom,
   currentImageBoundsAtom,
   currentTInfoAtom,
   currentZInfoAtom,
@@ -26,11 +27,13 @@ import {
   endLoadAtom,
   interactionModeAtom,
   isLoadingAtom,
+  recordSourceFailureAtom,
   redirectObjAtom,
   setLabelColorsAtom,
   setTSliceAtom,
   setZSliceAtom,
   sourceErrorAtom,
+  sourceFailuresAtom,
   sourceInfoAtom,
   sourceWarningAtom,
   viewStateAtom,
@@ -256,8 +259,11 @@ function VizarrViewerComponent({
   const setSourceInfo = useSetAtom(sourceInfoAtom);
   const setViewStateAtom = useSetAtom(viewStateAtom);
   const sourceError = useAtomValue(sourceErrorAtom);
+  const sourceFailures = useAtomValue(sourceFailuresAtom);
   const redirectObj = useAtomValue(redirectObjAtom);
   const setSourceError = useSetAtom(sourceErrorAtom);
+  const recordSourceFailure = useSetAtom(recordSourceFailureAtom);
+  const clearBatchSourceFailures = useSetAtom(clearBatchSourceFailuresAtom);
   const sourceWarning = useAtomValue(sourceWarningAtom);
   const sourceInfo = useAtomValue(sourceInfoAtom);
   const setLabelColors = useSetAtom(setLabelColorsAtom);
@@ -311,15 +317,17 @@ function VizarrViewerComponent({
   }, [sourceInfo]);
 
   React.useEffect(() => {
+    if (stableSources.length === 0) {
+      clearBatchSourceFailures(null);
+      log.debug("No sources provided, nothing to load");
+      return;
+    }
     // The viewer navigates itself when a plate is drilled into, so a host syncing its
     // own state to follow would otherwise ask for a reload of what is already shown.
     if (shownSourcesRef.current.join("\u0000") === stableSources.join("\u0000")) {
       return;
     }
-    if (stableSources.length === 0) {
-      log.debug("No sources provided, nothing to load");
-      return;
-    }
+    clearBatchSourceFailures(null);
     let cancelled = false;
     log.debug("Loading sources", { sources: stableSources, labels: stableLabels });
     beginLoad();
@@ -328,20 +336,21 @@ function VizarrViewerComponent({
         if (cancelled) {
           return;
         }
-        if (!sourceDataValid(results)) {
-          const error = getSourceDataError(results);
-          log.error("Failed to load any source", error);
-          setSourceError(writeUserErrorMessage(error));
-          return;
-        }
         // One source url can yield several images (a v0.6 scene), so results are flattened.
         const sourceDatas = [];
-        for (const res of results) {
+        for (const [index, res] of results.entries()) {
           if (res.status === "fulfilled") {
             sourceDatas.push(...res.value);
           } else {
             log.error("Source failed to load", res.reason);
+            recordSourceFailure({
+              config: { source: stableSources[index], label: stableLabels[index] },
+              operation: { kind: "batch" },
+            });
           }
+        }
+        if (!sourceDataValid(results)) {
+          return;
         }
         const loaded = sourceDatas.filter((s) => s !== null);
         for (const sourceData of loaded) {
@@ -374,7 +383,18 @@ function VizarrViewerComponent({
     return () => {
       cancelled = true;
     };
-  }, [stableSources, stableLabels, stableTrail, setSourceInfo, setSourceError, addSourceWarning, beginLoad, endLoad]);
+  }, [
+    stableSources,
+    stableLabels,
+    stableTrail,
+    setSourceInfo,
+    setSourceError,
+    recordSourceFailure,
+    clearBatchSourceFailures,
+    addSourceWarning,
+    beginLoad,
+    endLoad,
+  ]);
 
   // Recolouring is applied to the loaded layer state, so it must also run once the
   // sources themselves arrive (colours can be selected before the image has loaded).
@@ -405,7 +425,10 @@ function VizarrViewerComponent({
           </ViewerBridge>
         </ViewStateContext.Provider>
       )}
-      {sources.length === 0 && sourceError === null && redirectObj === null && (
+      {sourceInfo.length === 0 &&
+        sourceError === null &&
+        redirectObj === null &&
+        (sources.length === 0 || sourceFailures.length > 0) && (
         <Box
           sx={{
             position: "fixed",
@@ -430,27 +453,31 @@ function VizarrViewerComponent({
               textAlign: "center",
               borderTop: "3px solid",
               borderColor: "divider",
-              pointerEvents: "auto",
+              pointerEvents: sources.length === 0 ? "auto" : "none",
             }}
           >
             <InfoOutlinedIcon sx={{ fontSize: 40, color: "text.secondary" }} />
             <Typography variant="h6" fontWeight={600}>
-              No image to display
+              {sources.length === 0 ? "No image to display" : "No images loaded"}
             </Typography>
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              No data source was provided. Add a <code>source</code> parameter pointing at an OME-Zarr image to view it.
+              {sources.length === 0
+                ? "No data source was provided. Add a source parameter pointing at an OME-Zarr image to view it."
+                : "Every requested source failed. See the notifications for details; the viewer controls remain available."}
             </Typography>
-            <Button
-              variant="outlined"
-              size="small"
-              endIcon={<OpenInNewIcon />}
-              href={REPOSITORY_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              component="a"
-            >
-              Read the documentation
-            </Button>
+            {sources.length === 0 && (
+              <Button
+                variant="outlined"
+                size="small"
+                endIcon={<OpenInNewIcon />}
+                href={REPOSITORY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                component="a"
+              >
+                Read the documentation
+              </Button>
+            )}
           </Paper>
         </Box>
       )}
@@ -516,6 +543,9 @@ function VizarrViewerComponent({
       <SnackbarHost />
       {sourceWarning.map((warning) => (
         <InfoSnackbar message={warning} key={warning} />
+      ))}
+      {sourceFailures.map((failure) => (
+        <InfoSnackbar key={failure.id} message={`${failure.name}: ${failure.message}`} />
       ))}
       {redirectObj !== null && (
         <Box
