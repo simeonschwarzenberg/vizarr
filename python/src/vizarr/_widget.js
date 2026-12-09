@@ -10,6 +10,7 @@ import debounce from "https://esm.sh/just-debounce-it@3";
 /**
  * @typedef StoreResult
  * @property {boolean} success
+ * @property {string=} error
  */
 
 /**
@@ -18,6 +19,13 @@ import debounce from "https://esm.sh/just-debounce-it@3";
  * @property {string} uuid
  * @property {T} payload
  */
+
+class StoreBackendError extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "StoreBackendError";
+	}
+}
 
 /**
  * @param {import("npm:@anywidget/types").AnyModel} model
@@ -44,12 +52,19 @@ function send(model, payload, pending) {
 		function handler(msg, buffers) {
 			if (!(msg.uuid === uuid)) return;
 			if (settled) return;
-			settle(() => resolve({ data: msg.payload, buffers }));
+			const backendError = "error" in msg.payload
+				? new StoreBackendError(msg.payload.error)
+				: undefined;
+			settle(() => {
+				if (backendError) reject(backendError);
+				else resolve({ data: msg.payload, buffers });
+			});
 			if (model.get("debug")) {
 				console.debug("[vizarr] JS received store reply", {
 					uuid,
 					...payload,
 					success: msg.payload.success,
+					error: msg.payload.error,
 					bufferCount: buffers.length,
 					bufferBytes: buffers.map((buffer) => buffer.byteLength),
 					elapsedMs: performance.now() - started,

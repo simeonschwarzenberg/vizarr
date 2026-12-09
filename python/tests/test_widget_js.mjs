@@ -86,6 +86,7 @@ test("bridge deadlines, disabled expiry, and disposal release pending requests",
 	const originalClearTimeout = globalThis.clearTimeout;
 	const listeners = new Map();
 	let requestTimeout = 0.25;
+	let response;
 	const timers = [];
 	let destroyed = 0;
 	let image;
@@ -105,7 +106,15 @@ test("bridge deadlines, disabled expiry, and disposal release pending requests",
 		off(event, handler) {
 			listeners.get(event)?.delete(handler);
 		},
-		send() {},
+		send(message) {
+			if (response) {
+				queueMicrotask(() => {
+					for (const handler of listeners.get("msg:custom")) {
+						handler({ uuid: message.uuid, payload: response }, []);
+					}
+				});
+			}
+		},
 		set() {},
 		save_changes() {},
 	};
@@ -143,6 +152,14 @@ test("bridge deadlines, disabled expiry, and disposal release pending requests",
 		assert.equal(listeners.get("msg:custom").size, 0);
 
 		requestTimeout = null;
+		response = { success: false, error: "OSError: backend get failed" };
+		await assert.rejects(image.source.get("/broken"), (error) => {
+			assert.equal(error.name, "StoreBackendError");
+			assert.equal(error.message, "OSError: backend get failed");
+			return true;
+		});
+		assert.equal(timers.length, 1);
+		response = undefined;
 		const noExpiry = image.source.has("/unbounded");
 		assert.equal(timers.length, 1);
 		cleanup();

@@ -89,10 +89,11 @@ class StoreOperation(msgspec.Struct):
     target: tuple[int, str]
 
 
-class StoreResult(msgspec.Struct):
+class StoreResult(msgspec.Struct, omit_defaults=True):
     """The result of a store operation."""
 
     success: bool
+    error: str | None = None
 
 
 class Message[T](msgspec.Struct):
@@ -161,7 +162,18 @@ class Viewer(anywidget.AnyWidget):
     ) -> None:
         task = asyncio.create_task(self._handle_store_request(msg))
         self._pending_tasks.add(task)
-        task.add_done_callback(self._pending_tasks.discard)
+        task.add_done_callback(self._store_request_done)
+
+    def _store_request_done(self, task: asyncio.Task[None]) -> None:
+        self._pending_tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "Unexpected exception while handling store request",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     async def _handle_store_request(self, msg: object) -> None:
         message = msgspec.convert(msg, type=Message[StoreOperation])
@@ -177,7 +189,11 @@ class Viewer(anywidget.AnyWidget):
         key = key_prefix + path.lstrip("/")
 
         if message.payload.method == "has":
-            success = await store.exists(key)
+            try:
+                success = await store.exists(key)
+            except Exception as error:  # noqa: BLE001
+                self._send_store_error(message, store_id, path, error)
+                return
             reply = Message(message.uuid, StoreResult(success))
             self.send(msgspec.to_builtins(reply))
             logger.debug(
@@ -188,7 +204,11 @@ class Viewer(anywidget.AnyWidget):
             return
 
         if message.payload.method == "get":
-            buf = await store.get(key, prototype=default_buffer_prototype())
+            try:
+                buf = await store.get(key, prototype=default_buffer_prototype())
+            except Exception as error:  # noqa: BLE001
+                self._send_store_error(message, store_id, path, error)
+                return
             if buf is not None:
                 reply = Message(message.uuid, StoreResult(success=True))
                 data = buf.to_bytes()
@@ -206,6 +226,33 @@ class Viewer(anywidget.AnyWidget):
                     message.uuid,
                 )
             return
+
+    def _send_store_error(
+        self,
+        message: Message[StoreOperation],
+        store_id: int,
+        path: str,
+        error: Exception,
+    ) -> None:
+        operation = message.payload.method
+        logger.exception(
+            "Store %s failed uuid=%s store=%s path=%r",
+            operation,
+            message.uuid,
+            store_id,
+            path,
+        )
+        description = f"{type(error).__name__}: backend {operation} failed"
+        reply = Message(
+            message.uuid,
+            StoreResult(success=False, error=description),
+        )
+        self.send(msgspec.to_builtins(reply))
+        logger.debug(
+            "Sent Python error reply uuid=%s method=%s buffers=0",
+            message.uuid,
+            operation,
+        )
 
     def add_image(
         self,

@@ -1,7 +1,7 @@
 import asyncio
 import importlib
 import logging
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -186,3 +186,91 @@ def test_store_request_logging_and_binary_replies(
     assert f"uuid=get-id success=True buffers=1 bytes={len(data)}" in caplog.text
     assert "uuid=has-id success=True buffers=0 bytes=0" in caplog.text
     assert "uuid=missing-id success=False buffers=0 bytes=0" in caplog.text
+
+
+@pytest.mark.parametrize("method", ["has", "get"])
+def test_store_errors_send_safe_correlated_replies(
+    method: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    error_message = "https://user:secret@example.com/private"
+    viewer = vizarr.Viewer()
+    store = zarr.storage.MemoryStore()
+    monkeypatch.setattr(store, "exists", AsyncMock(side_effect=OSError(error_message)))
+    monkeypatch.setattr(store, "get", AsyncMock(side_effect=OSError(error_message)))
+    viewer._store_paths.append((store, ""))
+    send = Mock()
+    monkeypatch.setattr(viewer, "send", send)
+    caplog.set_level(logging.ERROR, logger="vizarr._widget")
+
+    asyncio.run(
+        viewer._handle_store_request(
+            {
+                "uuid": f"{method}-error",
+                "payload": {"method": method, "target": [0, "/private"]},
+            }
+        )
+    )
+
+    assert send.call_args.args == (
+        {
+            "uuid": f"{method}-error",
+            "payload": {
+                "success": False,
+                "error": f"OSError: backend {method} failed",
+            },
+        },
+    )
+    assert len(send.call_args.args) == 1
+    assert error_message in caplog.text
+    assert error_message not in str(send.call_args)
+
+
+def test_cancelled_store_request_is_not_replied_as_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    viewer = vizarr.Viewer()
+    store = zarr.storage.MemoryStore()
+
+    async def block(_key: str) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(store, "exists", block)
+    viewer._store_paths.append((store, ""))
+    send = Mock()
+    monkeypatch.setattr(viewer, "send", send)
+
+    async def cancel_request() -> None:
+        task = asyncio.create_task(
+            viewer._handle_store_request(
+                {
+                    "uuid": "cancelled",
+                    "payload": {"method": "has", "target": [0, "/key"]},
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_request())
+    send.assert_not_called()
+
+
+def test_unexpected_store_task_exception_is_logged(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    viewer = vizarr.Viewer()
+    send = Mock()
+    monkeypatch.setattr(viewer, "send", send)
+    caplog.set_level(logging.ERROR, logger="vizarr._widget")
+
+    async def invalid_message() -> None:
+        viewer._handle_custom_message(viewer, {"payload": {}}, [])
+        await asyncio.sleep(0)
+
+    asyncio.run(invalid_message())
+    send.assert_not_called()
+    assert "Unexpected exception while handling store request" in caplog.text
+    assert "ValidationError" in caplog.text
