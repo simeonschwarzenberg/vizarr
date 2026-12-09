@@ -1,4 +1,9 @@
+import asyncio
+import logging
+from unittest.mock import Mock
+
 import numpy as np
+import pytest
 import zarr
 import zarr.storage
 from inline_snapshot import snapshot
@@ -81,3 +86,34 @@ image[1]:
 image[2]:
   source={'id': 0}\
 """)
+
+
+def test_store_request_logging_and_binary_replies(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    viewer = vizarr.Viewer(debug=True)
+    assert viewer.get_state()["debug"] is True
+    viewer.add_image(np.array([[42]], dtype=np.uint8))
+    send = Mock()
+    monkeypatch.setattr(viewer, "send", send)
+    caplog.set_level(logging.DEBUG, logger="vizarr._widget")
+
+    async def request(method: str, path: str, uuid: str) -> None:
+        await viewer._handle_store_request(
+            {"uuid": uuid, "payload": {"method": method, "target": [0, path]}}
+        )
+
+    asyncio.run(request("has", "/0.0", "has-id"))
+    asyncio.run(request("get", "/0.0", "get-id"))
+    asyncio.run(request("get", "/missing", "missing-id"))
+
+    calls = send.call_args_list
+    assert calls[0].args == ({"uuid": "has-id", "payload": {"success": True}},)
+    assert calls[1].args[0] == {"uuid": "get-id", "payload": {"success": True}}
+    data = calls[1].args[1][0]
+    assert isinstance(data, bytes)
+    assert calls[2].args == ({"uuid": "missing-id", "payload": {"success": False}},)
+    assert "uuid=get-id method=get store=0 path='/0.0'" in caplog.text
+    assert f"uuid=get-id success=True buffers=1 bytes={len(data)}" in caplog.text
+    assert "uuid=has-id success=True buffers=0 bytes=0" in caplog.text
+    assert "uuid=missing-id success=False buffers=0 bytes=0" in caplog.text
