@@ -200,23 +200,26 @@ export default function Viewer({ additionalLayers = [], pluginCursor, onPluginCl
   }, [viewport, setViewport, firstLayer, resetViewState, viewState, setViewState]);
 
   const deckLayers = React.useMemo(() => {
-    if (!firstLayer || !(viewState?.width && viewState?.height)) {
+    if (!firstLayer || !viewState || !viewport?.width || !viewport.height) {
       return layers;
     }
     const loader = resolveLoaderFromLayerProps(firstLayer.props);
     if (Array.isArray(loader) && loader?.[0]?.meta?.physicalSizes?.x) {
       const { size, unit } = loader[0].meta.physicalSizes.x;
+      // Viv uses one fractional inset for both axes. Leave room for the label on small canvases.
+      const length = Math.max(0.085, 0.025 + 64 / viewport.width, 24 / viewport.height);
       const scalebar = new ScaleBarLayer({
         id: "scalebar",
         size: size / firstLayer.props.modelMatrix[0],
         unit: unit,
-        viewState: viewState,
+        viewState: { ...viewState, ...viewport },
+        length,
         snap: false,
       });
       return [...layers, scalebar];
     }
     return layers;
-  }, [layers, firstLayer, viewState]);
+  }, [layers, firstLayer, viewState, viewport]);
 
   const getTooltip = (info: GrayscaleBitmapLayerPickingInfo | PickingInfo) => {
     const text = describeHover(info);

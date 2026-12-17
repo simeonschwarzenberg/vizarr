@@ -39,6 +39,11 @@ viewer. Other loaded sources and viewer controls remain available. Failed-source
 notifications are not persistent recovery controls; Retry and Remove are not available
 yet.
 
+## Scale bar
+
+When an image provides physical pixel sizes, the scale bar follows the viewer's
+bottom-right corner as the viewer resizes.
+
 ## Downloading the current view
 
 Use **Download current view (PNG)** below **Fit image to view** to save the rendered
