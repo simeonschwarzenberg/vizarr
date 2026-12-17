@@ -2,6 +2,8 @@ import { ScaleBarLayer } from "@hms-dbmi/viv";
 import DeckGL, { type Layer, OrthographicView } from "deck.gl";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import * as React from "react";
+import { downloadViewAtom } from "../canvas";
+import { downloadCanvasAsPng } from "../download";
 import { useViewState } from "../hooks";
 import { useAxisNavigation } from "../hooks/useAxisNavigation";
 import { layerAtoms, navigateIntoAtom, panelInsetAtom, sourceInfoAtom, viewportAtom } from "../state";
@@ -11,6 +13,12 @@ import { fitImageToViewport, getLayerSize, resolveLoaderFromLayerProps } from ".
 import type { DeckGLRef, OrthographicViewState, PickingInfo } from "deck.gl";
 import { type GrayscaleBitmapLayerPickingInfo, LabelLayer } from "../layers/label-layer";
 import type { ViewState, VizarrLayer } from "../state";
+import { enqueueWarning } from "./Snackbar";
+
+function reportDownloadError(error: unknown) {
+  const reason = error instanceof Error ? `: ${error.message}` : "";
+  enqueueWarning(`Could not download current view as PNG${reason}`);
+}
 
 /**
  * Styling for deck.gl's tooltip, which is a plain DOM node outside the MUI tree and so
@@ -99,6 +107,8 @@ interface ViewerProps {
 export default function Viewer({ additionalLayers = [], pluginCursor, onPluginClick, onPluginHover }: ViewerProps) {
   const deckRef = React.useRef<DeckGLRef>(null);
   const [viewport, setViewport] = useAtom(viewportAtom);
+  const setDownloadView = useSetAtom(downloadViewAtom);
+  const pendingDownload = React.useRef<number | null>(null);
   const [viewState, setViewState] = useViewState();
   const layers = useAtomValue(layerAtoms);
   const sourceInfo = useAtomValue(sourceInfoAtom);
@@ -107,6 +117,40 @@ export default function Viewer({ additionalLayers = [], pluginCursor, onPluginCl
   const axisNavigationSnackbar = useAxisNavigation(deckRef);
   /** The image extent the current view state was fitted to. */
   const fittedExtentRef = React.useRef<string | null>(null);
+
+  const clearPendingDownload = React.useCallback(() => {
+    if (pendingDownload.current === null) return false;
+    window.clearTimeout(pendingDownload.current);
+    pendingDownload.current = null;
+    return true;
+  }, []);
+
+  React.useEffect(
+    () => () => {
+      clearPendingDownload();
+      setDownloadView(null);
+    },
+    [clearPendingDownload, setDownloadView],
+  );
+
+  const downloadView = () => {
+    const deck = deckRef.current?.deck;
+    if (!deck?.isInitialized) {
+      reportDownloadError(new Error("The viewer is not ready."));
+      return;
+    }
+    if (pendingDownload.current !== null) return;
+    pendingDownload.current = window.setTimeout(() => {
+      clearPendingDownload();
+      reportDownloadError(new Error("The viewer did not redraw."));
+    }, 5000);
+    try {
+      deck.redraw("download current view");
+    } catch (error) {
+      clearPendingDownload();
+      reportDownloadError(error);
+    }
+  };
 
   const panelInset = useAtomValue(panelInsetAtom);
   const resetViewState = React.useCallback(
@@ -173,11 +217,6 @@ export default function Viewer({ additionalLayers = [], pluginCursor, onPluginCl
     }
     return layers;
   }, [layers, firstLayer, viewState]);
-
-  // Enables screenshots of the canvas: https://github.com/visgl/deck.gl/issues/2200
-  const glOptions: WebGLContextAttributes = {
-    preserveDrawingBuffer: true,
-  };
 
   const getTooltip = (info: GrayscaleBitmapLayerPickingInfo | PickingInfo) => {
     const text = describeHover(info);
@@ -259,7 +298,6 @@ export default function Viewer({ additionalLayers = [], pluginCursor, onPluginCl
           setViewState(e.viewState)
         }
         views={[new OrthographicView({ id: "ortho", controller: true, near, far })]}
-        glOptions={glOptions}
         getTooltip={getTooltip}
         onClick={handleClick}
         onHover={handleHover}
@@ -267,6 +305,17 @@ export default function Viewer({ additionalLayers = [], pluginCursor, onPluginCl
         onDeviceInitialized={() => {
           const d = deckRef.current?.deck;
           setViewport(d ? { width: d.width, height: d.height } : null);
+        }}
+        onLoad={() => setDownloadView(() => downloadView)}
+        onAfterRender={({ gl }) => {
+          if (!clearPendingDownload()) return;
+          // Read the drawing buffer before the browser composites and clears it.
+          const canvas = deckRef.current?.deck?.getCanvas();
+          if (!canvas || gl.isContextLost()) {
+            reportDownloadError(new Error("The drawing buffer is unavailable."));
+            return;
+          }
+          void downloadCanvasAsPng(canvas).catch(reportDownloadError);
         }}
         onResize={({ width, height }: { width: number; height: number }) => setViewport({ width, height })}
       />

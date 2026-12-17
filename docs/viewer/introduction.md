@@ -38,3 +38,10 @@ An individual source failure is reported as a notification instead of replacing 
 viewer. Other loaded sources and viewer controls remain available. Failed-source
 notifications are not persistent recovery controls; Retry and Remove are not available
 yet.
+
+## Downloading the current view
+
+Use **Download current view (PNG)** below **Fit image to view** to save the rendered
+view with its current zoom, channels, and contrast. The PNG includes canvas overlays,
+such as the scale bar, but not the viewer controls. It does not contain the original
+OME-Zarr data.

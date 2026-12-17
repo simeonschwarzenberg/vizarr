@@ -62,13 +62,17 @@ export function SnackbarHost() {
   );
 }
 
+export function enqueueWarning(message: string) {
+  enqueueSnackbar(message, { variant: "warning" });
+}
+
 /**
  * Enqueues a single message. Keyed on the message so it is enqueued once rather than
  * on every render, which would restart the toast's animation indefinitely.
  */
 export function InfoSnackbar({ message }: { message: string }) {
   React.useEffect(() => {
-    enqueueSnackbar(message, { variant: "warning" });
+    enqueueWarning(message);
   }, [message]);
 
   return null;
