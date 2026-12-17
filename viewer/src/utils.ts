@@ -73,7 +73,7 @@ export function nameFromSource(source: string): string {
 }
 
 /** Project repository, linked from the panel header and the load-error message. */
-export const REPOSITORY_URL = "https://github.com/BioNGFF/vizarr";
+export const REPOSITORY_URL = "https://github.com/simeonschwarzenberg/vizarr";
 
 export const COLORS = {
   cyan: "#00FFFF",
