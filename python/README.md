@@ -13,6 +13,13 @@ viewer.add_image(source=zarr.open("path/to/ome.zarr"))
 viewer
 ```
 
+The widget loads the viewer from [this fork's GitHub Pages site](https://simeonschwarzenberg.github.io/vizarr/index.js).
+The browser needs network access to load it. The URL is unversioned, so a new
+Pages deployment can update the viewer without reinstalling Python Vizarr.
+Before using the hosted viewer, set this fork's Pages source to **GitHub
+Actions** and run the **Deploy app** workflow from a ref that includes the
+viewer entry point.
+
 ### Debugging store requests
 
 For Python-backed sources, enable Python debug logging and the browser-side
@@ -38,11 +45,35 @@ the browser trace, and change the Python logger level to disable its trace.
 URL sources are fetched directly by the browser and do not use this message
 bridge; inspect those requests in the browser's Network tab.
 
+### Request timeout
+
+For Python-backed sources, the bridge expires each store request after three
+seconds by default. Set a longer deadline in seconds when a store needs more
+time:
+
+```python
+viewer = vizarr.Viewer(request_timeout=30.0)
+```
+
+Set `request_timeout=None` to wait without a JavaScript deadline. This setting
+does not affect URL sources. Changes apply only to requests sent after the
+change; it does not reset a request that is already in progress. Invalid values
+such as zero, negatives, NaN, or infinities are rejected.
+
+### Backend errors
+
+For Python-backed sources, a missing key remains a normal `false`/`undefined`
+result. If `store.exists` or `store.get` raises, the JavaScript request rejects
+promptly with a `StoreBackendError` instead of waiting for its deadline. The
+client error identifies the exception class and failed operation, but does not
+include the exception text because it may contain credentials or signed URLs.
+The original exception and traceback are written to the Python
+`vizarr._widget` logger. Cancellation is not converted into a backend error.
+
 ### Testing local viewer changes in the Python widget
 
-The widget normally loads its packaged JavaScript, which imports the published
-viewer from esm.sh. To test local viewer source with the real Python message
-bridge, start the local bundle server from the repository root:
+To test local viewer source instead of the hosted viewer with the real Python
+message bridge, start the local bundle server from the repository root:
 
 ```powershell
 pnpm widget:dev
@@ -78,9 +109,9 @@ Remove-Item Env:\VIZARR_WIDGET_DEV_URL
 
 The override is selected when `vizarr` is imported; changing the environment
 in an already-running host does not change the widget module. Without the
-override, the packaged JavaScript and its published esm.sh imports are
-unchanged. This integration path requires a browser-based Python widget host;
-the normal `pnpm dev` viewer preview and mocked bridge tests do not verify it.
+override, the widget loads the hosted viewer. This integration path requires a
+browser-based Python widget host; the normal `pnpm dev` viewer preview and
+mocked bridge tests do not verify it.
 
 ### development
 

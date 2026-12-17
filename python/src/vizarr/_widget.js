@@ -1,4 +1,4 @@
-import * as vizarr from "https://esm.sh/@biongff/vizarr?deps=react@18,react-dom@18";
+import * as vizarr from "https://simeonschwarzenberg.github.io/vizarr/index.js";
 import debounce from "https://esm.sh/just-debounce-it@3";
 
 /**

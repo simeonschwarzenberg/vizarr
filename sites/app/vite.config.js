@@ -22,5 +22,17 @@ export default defineConfig(({ mode }) => ({
         : {}),
     },
   },
+  build: {
+    rollupOptions: {
+      input: {
+        app: path.resolve(__dirname, "index.html"),
+        widget: path.resolve(__dirname, "src/widget-viewer.ts"),
+      },
+      preserveEntrySignatures: "exports-only",
+      output: {
+        entryFileNames: (chunk) => (chunk.name === "widget" ? "index.js" : "assets/[name]-[hash].js"),
+      },
+    },
+  },
   server: { open: `?source=${source}` },
 }));

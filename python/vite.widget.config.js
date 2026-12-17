@@ -45,7 +45,7 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: "https://esm.sh/@biongff/vizarr?deps=react@18,react-dom@18",
+        find: "https://simeonschwarzenberg.github.io/vizarr/index.js",
         replacement: path.join(rootDir, "viewer", "src", "index.tsx"),
       },
       {
